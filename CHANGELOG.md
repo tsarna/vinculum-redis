@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A failed settle of a stream entry is logged.** The settle points that
+  settle on the framework's behalf discard what a settle returns, so an XACK
+  that failed there, such as one against a connection a shutdown had already
+  closed, left the entry pending with nothing in the log. Every failed settle
+  is now logged at Warn with the consumer, stream, entry ID, verb and error,
+  through vinculum-bus's `OnSettleFailure`. Requires vinculum-bus v0.21.0.
+
 ## v0.9.0 (2026-09-06)
 
 ### Added

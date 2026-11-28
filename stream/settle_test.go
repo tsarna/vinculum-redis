@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 	bus "github.com/tsarna/vinculum-bus"
 	"github.com/tsarna/vinculum-redis/stream"
+	"go.uber.org/zap"
+	zapobserver "go.uber.org/zap/zaptest/observer"
 )
 
 // settleFixture starts a consumer over miniredis with the given options and
@@ -171,4 +173,48 @@ func TestAutoAckDoesNotSettleWhatTheSubscriberAlreadySettled(t *testing.T) {
 	require.Equal(t, []bool{true}, settled, "the subscriber should have been the one that settled it")
 
 	assert.EqualValues(t, 0, pendingCount(t, c))
+}
+
+// An XACK that fails settles nothing, and the settle points that settle on the
+// framework's behalf discard the error. The consumer logs it whoever made the
+// settle, so an entry left pending by a closed connection is visible somewhere.
+func TestAFailedAckIsLogged(t *testing.T) {
+	mr := miniredis.RunT(t)
+	c := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = c.Close() })
+
+	core, logs := zapobserver.New(zap.WarnLevel)
+	recv := &recorder{}
+	cons := stream.NewConsumer("in", c).
+		WithStream("events").
+		WithGroup("g").
+		WithConsumerName("c").
+		WithBlockTimeout(100 * time.Millisecond).
+		WithAutoAck(false).
+		WithTarget(recv).
+		WithLogger(zap.New(core)).
+		Build()
+	require.NoError(t, cons.Start(context.Background()))
+	t.Cleanup(func() { _ = cons.Stop() })
+
+	p := stream.NewProducer("out", c).WithStreamFunc(func(string, any, map[string]string) (string, error) {
+		return "events", nil
+	}).Build()
+	require.NoError(t, p.OnEvent(context.Background(), "x", "hi", nil))
+
+	evs := recv.wait(t, 1)
+	require.Len(t, evs, 1)
+
+	mr.Close()
+	settled, err := bus.SettlerFromContext(evs[0].ctx).Ack(context.Background())
+	require.Error(t, err)
+	assert.False(t, settled)
+
+	failed := logs.FilterMessage("redis_stream consumer: settle failed; the entry stays pending").All()
+	require.Len(t, failed, 1)
+	fields := failed[0].ContextMap()
+	assert.Equal(t, "events", fields["stream"])
+	assert.Equal(t, "ack", fields["verb"])
+	assert.NotEmpty(t, fields["id"])
+	assert.Contains(t, fields, "error")
 }

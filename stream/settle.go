@@ -118,10 +118,32 @@ func (o *entrySettleOps) Valid() (bool, string) { return true, "" }
 func (c *RedisStreamConsumer) newSettler(stream, id string) (bus.Settler, *entrySettleOps) {
 	ops := &entrySettleOps{consumer: c, stream: stream, id: id}
 	c.unsettled.Add(1)
+	opts := []bus.SettlerOption{bus.OnSettleFailure(ops.settleFailed)}
 	if c.autoAck {
-		return bus.NewSettler(ops, bus.AutoSettle()), ops
+		opts = append(opts, bus.AutoSettle())
 	}
-	return bus.NewSettler(ops), ops
+	return bus.NewSettler(ops, opts...), ops
+}
+
+// settleFailed logs a settle that failed, wherever it was made.
+//
+// The settle points that settle on the framework's behalf discard what a settle
+// returns, so without this an XACK that failed there — against a connection
+// already closed by a shutdown, say — would leave the entry pending with
+// nothing in the log to say so. Redis redelivers it, so the cost is a
+// duplicate; the log line is what lets an operator see one coming.
+func (o *entrySettleOps) settleFailed(_ context.Context, f bus.SettleFailure) {
+	fields := []zap.Field{
+		zap.String("consumer", o.consumer.name),
+		zap.String("stream", o.stream),
+		zap.String("id", o.id),
+		zap.String("verb", f.Verb),
+	}
+	if f.Reason != "" {
+		fields = append(fields, zap.String("reason", f.Reason))
+	}
+	o.consumer.logger.Warn("redis_stream consumer: settle failed; the entry stays pending",
+		append(fields, zap.Error(f.Err))...)
 }
 
 // ackEntry is the one XACK in this package: the manual path, the automatic
