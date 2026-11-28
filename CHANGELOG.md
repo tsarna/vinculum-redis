@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## v0.9.1 (2026-11-28)
+
 ### Fixed
 
 - **A failed settle of a stream entry is logged.** The settle points that
